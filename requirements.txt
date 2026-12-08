@@ -1,2 +1,4 @@
 build123d
 mcp
+matplotlib
+httpx
