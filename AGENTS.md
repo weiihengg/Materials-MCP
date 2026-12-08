@@ -48,7 +48,7 @@ Materials-MCP/
 │   ├── solver/                   <-- CalculiX ccx CLI execution manager
 │   ├── results/                  <-- .dat / .frd parser & safety factor evaluator
 │   ├── reporting/                <-- PDF engineering report builder (ReportLab)
-│   └── server.py                 <-- FastMCP Streamable HTTP server (Port 8000)
+│   └── server.py                 <-- FastMCP Streamable HTTP server (Port 8327)
 │
 ├── artifacts/                    <-- RUN STORAGE & AUDIT PACKAGES
 │   ├── latest -> run_.../        <-- Symlink to most recent run

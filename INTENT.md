@@ -3,7 +3,7 @@
 ## 1. Executive Summary & Mission
 **Materials-MCP** is a self-hosted, headless Finite Element Analysis (FEA) execution engine wrapped in the Model Context Protocol (MCP).
 
-Its purpose is to give on-field engineers and designers immediate, engineering-grade structural and fatigue sanity checks directly within AI chat harnesses (Claude Desktop, Cursor, Gemini, GPT) using a **staged, visually verified Human-in-the-Loop (HITL) workflow**.
+Its purpose is to give on-field engineers and product designers immediate, engineering-grade structural sanity checks directly within AI chat harnesses (Claude Desktop, Cursor, Gemini, GPT) using a **staged, visually verified Human-in-the-Loop (HITL) workflow**. (High-cycle fatigue analysis is planned for V2+.)
 
 ---
 
@@ -110,7 +110,7 @@ To support 50+ geometric components without bloating the agent's context window:
 
 ## 6. Exposed MCP Tools Contract
 
-The server exposes tools over **Streamable HTTP** (`/mcp`) on port `8000`:
+The server exposes tools over **Streamable HTTP** (`/mcp`) on port `8327` (configurable via `MCP_PORT`), returning `preview.png` inline via MCP `ImageContent` and exposing `report.pdf` / `geometry.step` via MCP Resources:
 
 ### A. `list_geometry_templates`
 * **Purpose**: Query available geometry catalog templates by category or keyword (< 200 tokens).
@@ -124,8 +124,8 @@ The server exposes tools over **Streamable HTTP** (`/mcp`) on port `8000`:
 ### D. `run_static_fea`
 * **Purpose**: Mesh confirmed CAD model, write `.inp`, run `ccx`, compute Von Mises stress, displacement, Safety Factor, and build `report.pdf`.
 
-### E. `run_fatigue_fea`
-* **Purpose**: Perform high-cycle fatigue calculation (Basquin S-N) for alternating/pulsating loads.
+### E. `run_fatigue_fea` *(Deferred to V2+)*
+* **Purpose**: Perform high-cycle fatigue calculation (Basquin S-N) for alternating/pulsating loads. Deferred until V1 static FEA is validated.
 
 ### F. `run_quick_beam_analysis`
 * **Purpose**: Single-turn convenience macro for standard cantilever beam sanity checks.
@@ -136,7 +136,8 @@ The server exposes tools over **Streamable HTTP** (`/mcp`) on port `8000`:
 
 * **Accuracy Standard**: Target is **engineering-grade** ($\pm 10\%$ agreement with classical analytical beam/shaft formulas).
 * **Solvers**: CalculiX `ccx` (CLI) and Gmsh with second-order tetrahedral elements (`C3D10` / Gmsh type 11).
-* **Transport**: MCP JSON-RPC 2.0 over Streamable HTTP on port `8000`.
+* **Transport**: MCP JSON-RPC 2.0 over Streamable HTTP on port `8327` (`MCP_PORT`), with optional `MCP_AUTH_TOKEN`.
+* **CAD Engine**: `build123d` (OpenCASCADE) with `earthtojake/text-to-cad` integrated on top via the `geometry.step` + `metadata.json` seam.
 * **Containerization**: Linux arm64 and amd64, completely headless with zero X11/display dependencies.
 
 ---
@@ -148,14 +149,15 @@ The server exposes tools over **Streamable HTTP** (`/mcp`) on port `8000`:
   * CAD script generator (`model.py` writer) and runner for `beam_rectangular`.
   * Headless offscreen 3D isometric visualizer (`preview.png` generator).
   * FastMCP server exposing `list_geometry_templates`, `get_template_schema`, and `generate_cad_model`.
-* **Phase 2**:
-  * Gmsh second-order C3D10 meshing service.
+* **Phase 2 (V0.1.0 Gate -> V1 Static FEA)**:
+  * Gmsh second-order C3D10 meshing service (`metadata.json` face matching).
   * CalculiX `.inp` deck builder mapping semantic faces to node sets.
-  * `run_static_fea` and `run_fatigue_fea` solver execution and results parser.
-  * Automated PDF engineering report generator.
-* **Phase 3**:
-  * Additional topological families (shafts, plates, brackets).
-  * Multi-user directory partitioning (`artifacts/users/{user_id}/`).
+  * `run_static_fea` synchronous solver execution (`CCX_TIMEOUT_SEC`) and `.dat` results parser.
+  * Automated PDF engineering report generator (`report.pdf`).
+  * Multi-user directory partitioning (`artifacts/users/{user_id}/runs/`).
+* **Phase 3 (V1.1 / V2+ & Ultimate Goal)**:
+  * Offscreen `.frd` stress/displacement contour plots (`matplotlib` Agg).
+  * `run_fatigue_fea` (Basquin S-N), Docker packaging, and multi-member product-designer workflows (e.g., shelf + truss).
 
 ---
 

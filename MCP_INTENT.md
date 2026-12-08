@@ -24,8 +24,8 @@ Its goal is to eliminate LLM hallucination and simulation errors by replacing mo
 └───────────────┬─────────────────────────────▲───────────────┘
                 │                             │
     JSON-RPC    │ Tool Requests               │ Tool Responses
-    Over HTTP   │ (Stage 1: CAD Preview)      │ (Run ID, Preview PNG,
-    (Port 8000) │ (Stage 2: Solve & Report)   │  Stress, SF, PDF Path)
+    Over HTTP   │ (Stage 1: CAD Preview)      │ (Run ID, Inline ImageContent,
+    (Port 8327) │ (Stage 2: Solve & Report)   │  Stress, SF, MCP Resource URI)
                 │                             │
                 ▼                             │
 ┌─────────────────────────────────────────────────────────────┐
@@ -208,7 +208,7 @@ Creates the parametric 3D model, saves `model.py` and `geometry.step`, renders `
 ```
 * `template` (string, required if `custom_script` is null): ID of geometric template (e.g., `"beam_rectangular"`).
 * `parameters` (object, required for template): Key-value dimension pairs conforming to `get_template_schema`.
-* `custom_script` (string, optional): Full Python script using `build123d` for freeform geometry.
+* `custom_script` (string, optional): Case-by-case `build123d` Python script for custom geometry (requires sandboxed execution on hosted deployments).
 * `user_id` (string, optional): User or session identifier for multi-user isolation.
 
 #### Response Schema:
@@ -358,7 +358,8 @@ Every tool response includes standard machine-parseable status and error codes:
 ## 8. Technical Transport & Host Requirements
 
 * **Protocol**: Model Context Protocol (MCP) JSON-RPC 2.0 over Streamable HTTP (SSE).
-* **Port**: `8000` (`/mcp` endpoint).
+* **Port**: `8327` (`/mcp` endpoint, configurable via `MCP_PORT`).
+* **Media & Artifacts**: Inline `ImageContent` for `preview.png`; MCP Resources (`resources/read`) for `report.pdf` and `geometry.step`.
 * **Environment**: Containerized Linux (arm64 and amd64).
 * **Engine Runtimes**:
   * Python 3.10+ (`build123d`, `gmsh`, `matplotlib` Agg, `reportlab`)
