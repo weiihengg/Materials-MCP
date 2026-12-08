@@ -24,6 +24,9 @@ class TestTicket01RunIsolationAndCad(unittest.TestCase):
     def tearDown(self):
         if self.user_root.exists():
             shutil.rmtree(self.user_root)
+        users_dir = ARTIFACTS_DIR / "users"
+        if users_dir.exists() and not any(users_dir.iterdir()):
+            users_dir.rmdir()
 
     def test_01_user_scoped_run_directory_and_resolve(self):
         run_dir = get_run_directory(run_id="run_tdd_001", update_latest=False, user_id=self.test_user)
@@ -71,6 +74,9 @@ class TestTicket02StaticFeaPipeline(unittest.TestCase):
     def tearDown(self):
         if self.user_root.exists():
             shutil.rmtree(self.user_root)
+        users_dir = ARTIFACTS_DIR / "users"
+        if users_dir.exists() and not any(users_dir.iterdir()):
+            users_dir.rmdir()
 
     def test_01_cantilever_beam_static_fea_produces_valid_verdict(self):
         from src.cad import generate_rectangular_beam

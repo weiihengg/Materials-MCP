@@ -25,6 +25,9 @@ class TestTicket03McpServer(unittest.TestCase):
     def tearDown(self):
         if self.user_root.exists():
             shutil.rmtree(self.user_root)
+        users_dir = ARTIFACTS_DIR / "users"
+        if users_dir.exists() and not any(users_dir.iterdir()):
+            users_dir.rmdir()
 
     def test_01_generate_cad_and_run_static_fea_and_read_resources(self):
         from src.server import generate_cad_model, read_run_resource, run_static_fea
