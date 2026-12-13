@@ -20,7 +20,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ImageContent, TextContent
 from starlette.responses import JSONResponse
 
-from src.cad import generate_rectangular_beam
+from src.cad import generate_rectangular_beam, generate_text_to_cad_model
 from src.deck import write_calculix_deck
 from src.meshing import mesh_step_file
 from src.paths import _sanitize_object_slug, get_run_directory, resolve_run_directory
@@ -50,8 +50,13 @@ Materials-MCP is a 2-stage CAD-to-FEA engineering engine. Follow this protocol s
    - boundary_faces: exact anchor/support points mapped to semantic faces (e.g., FACE_MIN_X, FACE_MAX_X).
    - load: exact load magnitude (N), direction/axis, and application location (semantic face).
 
-2. Visual Verification Gate (Stage 1 -> Stage 2):
-   - Stage 1: Call generate_cad_model only after all parameters above are confirmed.
+2. Stage 1 CAD Complexity Routing (Constraint Gate Applies to Both):
+   - Use generate_cad_model for simple parametric parts matching a built-in template (<= 10 parts/components).
+   - Use generate_complex_cad_model (backed by text-to-cad) when > 10 parts/components or multi-joint / non-Template geometry is requested.
+   - Both tools enforce the upfront Constraint Gate; never call either until object_name, description/template, and exact numeric dimensions (mm) are confirmed.
+
+3. Visual Verification Gate (Stage 1 -> Stage 2):
+   - Stage 1: Call generate_cad_model or generate_complex_cad_model only after all parameters above are confirmed.
    - Present the generated preview.png to the user and obtain explicit visual confirmation of the geometry and semantic face labels before calling Stage 2 (run_static_fea).
    - Never run Stage 2 FEA without user confirmation of preview.png.
 """
@@ -251,8 +256,8 @@ def _validate_boundary_faces(boundary_faces: Any) -> str:
     )
 
 
-def _validate_load(load: Any) -> tuple[str, tuple[float, float, float]]:
-    """Validate load location (Semantic Face), magnitude (N), and direction."""
+def _validate_single_load(load: Any) -> tuple[str, tuple[float, float, float]]:
+    """Validate a single load dict: location (Semantic Face), magnitude (N), and direction."""
     if not isinstance(load, dict) or not load:
         raise _ConstraintError("Missing required constraint: load", ["load"])
 
@@ -307,6 +312,121 @@ def _validate_load(load: Any) -> tuple[str, tuple[float, float, float]]:
     mag = float(mag_raw)
     assert dir_vec is not None
     return load_face, (mag * dir_vec[0], mag * dir_vec[1], mag * dir_vec[2])
+
+
+def _validate_load(load: Any) -> list[tuple[str, tuple[float, float, float]]]:
+    """Validate load as either a single load dict or a non-empty list of load dicts."""
+    if isinstance(load, dict):
+        return [_validate_single_load(load)]
+    if isinstance(load, list):
+        if not load:
+            raise _ConstraintError("Missing required constraint: load", ["load"])
+        return [_validate_single_load(item) for item in load]
+    raise _ConstraintError("Missing required constraint: load", ["load"])
+
+
+_VAGUE_DESCRIPTIONS = {
+    "tbd",
+    "todo",
+    "n/a",
+    "na",
+    "none",
+    "unknown",
+    "something",
+    "stuff",
+    "thing",
+    "part",
+    "object",
+    "model",
+}
+
+_NON_TEMPLATE_JUSTIFICATION_KEYWORDS = (
+    "non-template",
+    "non template",
+    "multi-joint",
+    "multi joint",
+    "joint",
+    "assembly",
+    "custom",
+    "complex",
+    "truss",
+    "frame",
+    "lattice",
+    "organic",
+    "freeform",
+    "curved",
+    "compound",
+    "loft",
+    "sweep",
+)
+
+
+def _validate_complex_cad_constraints(
+    object_name: Any,
+    description: Any,
+    constraints: Any,
+    part_count: Any,
+    complexity_reason: Any,
+) -> tuple[str, str, dict[str, Any], int, str]:
+    """Validate complex CAD constraints before creating any Run Package directory."""
+    missing: list[str] = []
+
+    if not isinstance(object_name, str) or not object_name.strip():
+        missing.append("object_name")
+    else:
+        try:
+            _sanitize_object_slug(object_name)
+        except ValueError:
+            missing.append("object_name")
+
+    clean_desc = description.strip() if isinstance(description, str) else ""
+    if len(clean_desc) < 10 or clean_desc.lower() in _VAGUE_DESCRIPTIONS:
+        missing.append("description")
+
+    axis_groups = (
+        ("length_mm", ("length_mm", "x_mm", "x")),
+        ("width_mm", ("width_mm", "y_mm", "y")),
+        ("height_mm", ("height_mm", "z_mm", "z")),
+    )
+    parsed_constraints: dict[str, Any] = {}
+    if not isinstance(constraints, dict) or not constraints:
+        missing.extend(f"constraints.{axis}" for axis, _ in axis_groups)
+    else:
+        parsed_constraints = dict(constraints)
+        for canonical_axis, aliases in axis_groups:
+            matched_val = None
+            for key in aliases:
+                if key in constraints and constraints[key] is not None:
+                    matched_val = constraints[key]
+                    break
+            if not _is_finite_number(matched_val) or float(matched_val) <= 0.0:
+                missing.append(f"constraints.{canonical_axis}")
+            else:
+                parsed_constraints[canonical_axis] = float(matched_val)
+
+    valid_part_count = (
+        isinstance(part_count, int) and not isinstance(part_count, bool) and part_count > 0
+    )
+    if not valid_part_count:
+        missing.append("part_count")
+
+    clean_reason = complexity_reason.strip() if isinstance(complexity_reason, str) else ""
+    if not clean_reason:
+        missing.append("complexity_reason")
+    elif valid_part_count and part_count <= 10:
+        reason_lower = clean_reason.lower()
+        if not any(kw in reason_lower for kw in _NON_TEMPLATE_JUSTIFICATION_KEYWORDS):
+            missing.append("complexity_reason")
+
+    if missing:
+        raise _ConstraintError(
+            "Missing or invalid complex CAD constraints: " + ", ".join(missing),
+            missing=missing,
+        )
+
+    assert isinstance(object_name, str)
+    assert isinstance(part_count, int)
+    return object_name.strip(), clean_desc, parsed_constraints, part_count, clean_reason
 
 
 @mcp.tool()
@@ -382,11 +502,93 @@ def generate_cad_model(
 
 
 @mcp.tool()
+def generate_complex_cad_model(
+    object_name: str = "",
+    description: str = "",
+    constraints: dict[str, Any] | None = None,
+    part_count: int | None = None,
+    complexity_reason: str = "",
+    cad_script: str | None = None,
+    user_id: str = "default_user",
+) -> list[TextContent | ImageContent]:
+    """
+    Stage 1 (Complex Assemblies): Generate a multi-part (> 10 parts) or non-Template
+    CAD model via the secondary `text-to-cad` backend (`model.py` + `geometry.step` +
+    `metadata.json`) and return an inline `preview.png` image for visual verification
+    before Stage 2 FEA.
+    """
+    try:
+        clean_name, clean_desc, parsed_constraints, valid_count, clean_reason = (
+            _validate_complex_cad_constraints(
+                object_name=object_name,
+                description=description,
+                constraints=constraints,
+                part_count=part_count,
+                complexity_reason=complexity_reason,
+            )
+        )
+    except _ConstraintError as exc:
+        return _cad_error("MISSING_CONSTRAINTS", str(exc), missing=exc.missing)
+
+    try:
+        metadata = generate_text_to_cad_model(
+            object_name=clean_name,
+            cad_script=cad_script,
+            description=clean_desc,
+            constraints=parsed_constraints,
+            part_count=valid_count,
+            complexity_reason=clean_reason,
+            user_id=user_id,
+            render_preview=True,
+        )
+    except ValueError as exc:
+        return _cad_error("VALIDATION_ERROR", str(exc))
+    except RuntimeError as exc:
+        return _cad_error("TEXT_TO_CAD_ERROR", str(exc))
+
+    run_id = metadata["run_id"]
+    run_dir = Path(metadata["run_dir"])
+    preview_path = run_dir / "preview.png"
+
+    summary = {
+        "run_id": run_id,
+        "user_id": user_id,
+        "status": "SUCCESS",
+        "backend": metadata["backend"],
+        "part_count": metadata["part_count"],
+        "detected_solid_count": metadata["detected_solid_count"],
+        "complexity_reason": metadata["complexity_reason"],
+        "geometry_summary": {
+            "bounding_box_mm": metadata["bounding_box_mm"],
+            "volume_mm3": metadata["volume_mm3"],
+        },
+        "semantic_faces": metadata["semantic_faces"],
+        "resources": {
+            "step": f"run://{user_id}/{run_id}/geometry.step",
+            "metadata": f"run://{user_id}/{run_id}/metadata.json",
+            "script": f"run://{user_id}/{run_id}/model.py",
+        },
+        "agent_instructions": (
+            "Display the preview image to the user and confirm fixed_face and load_face "
+            "using semantic_faces before calling run_static_fea."
+        ),
+    }
+
+    items: list[TextContent | ImageContent] = [
+        TextContent(type="text", text=json.dumps(summary, indent=2))
+    ]
+    if preview_path.exists():
+        b64_png = base64.b64encode(preview_path.read_bytes()).decode("ascii")
+        items.append(ImageContent(type="image", data=b64_png, mime_type="image/png"))
+    return items
+
+
+@mcp.tool()
 def run_static_fea(
     run_id: str = "",
     material: dict[str, Any] | str | None = None,
     boundary_faces: dict[str, Any] | list[str] | None = None,
-    load: dict[str, Any] | None = None,
+    load: dict[str, Any] | list[dict[str, Any]] | None = None,
     mesh_size_mm: float = 3.0,
     user_id: str = "default_user",
 ) -> list[TextContent | ImageContent]:
@@ -403,7 +605,7 @@ def run_static_fea(
     try:
         mat_props = _validate_material(material)
         fixed_face = _validate_boundary_faces(boundary_faces)
-        load_face, load_vector = _validate_load(load)
+        loads = _validate_load(load)
     except _ConstraintError as exc:
         return _cad_error("MISSING_CONSTRAINTS", str(exc), missing=exc.missing)
 
@@ -419,20 +621,23 @@ def run_static_fea(
 
     metadata = json.loads(meta_path.read_text(encoding="utf-8"))
 
+    load_faces = [lf for lf, _ in loads]
+    load_face_arg: str | list[str] = load_faces[0] if len(load_faces) == 1 else load_faces
+
     try:
         mesh_data = mesh_step_file(
             step_path=step_path,
             mesh_path=run_dir / "mesh.msh",
             metadata=metadata,
             fixed_face=fixed_face,
-            load_face=load_face,
+            load_face=load_face_arg,
             mesh_size_mm=mesh_size_mm,
         )
         inp_path = write_calculix_deck(
             inp_path=run_dir / "simulation.inp",
             mesh_data=mesh_data,
             material={"e_mpa": mat_props["e_mpa"], "nu": mat_props["nu"]},
-            load_vector=load_vector,
+            loads=loads,
         )
         dat_path = run_ccx(inp_path=inp_path)
         results = parse_dat_results(dat_path=dat_path, yield_mpa=mat_props["yield_mpa"])
@@ -449,8 +654,8 @@ def run_static_fea(
         results=results,
         step_path=step_path,
         fixed_face=fixed_face,
-        load_face=load_face,
-        load_vector=load_vector,
+        load_face=load_face_arg,
+        load_vector=loads[0][1],
         run_id=run_id,
     )
 

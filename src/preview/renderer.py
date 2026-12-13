@@ -572,14 +572,16 @@ def render_step_preview(
 def _tessellate_step_for_fea(
     step_path: Path,
     fixed_face: Optional[str],
-    load_face: Optional[str],
+    load_face: Optional[Union[str, list[str]]],
 ):
-    """Tessellate a STEP file, highlighting fixed_face and load_face for FEA result view."""
+    """Tessellate a STEP file, highlighting fixed_face and load_face(s) for FEA result view."""
     import build123d as b3d
 
     shape = b3d.import_step(str(step_path))
     if shape is None:
         return None
+
+    load_faces_set = {load_face} if isinstance(load_face, str) else set(load_face or [])
 
     bb = shape.bounding_box()
     dx, dy, dz = bb.max.X - bb.min.X, bb.max.Y - bb.min.Y, bb.max.Z - bb.min.Z
@@ -597,7 +599,7 @@ def _tessellate_step_for_fea(
         face_id = _classify_face(face, bb)
         if face_id is not None and face_id == fixed_face:
             color = "#4A90D9"
-        elif face_id is not None and face_id == load_face:
+        elif face_id is not None and face_id in load_faces_set:
             color = "#E05252"
         else:
             color = "#8E96A8"
@@ -608,7 +610,7 @@ def _tessellate_step_for_fea(
         poly_verts.append(triangles)
         poly_colors.append(color)
 
-        if face_id is not None and face_id in {fixed_face, load_face}:
+        if face_id is not None and (face_id == fixed_face or face_id in load_faces_set):
             try:
                 c = face.center()
                 tag = f"FIXED ({face_id})" if face_id == fixed_face else f"LOAD ({face_id})"
@@ -626,7 +628,7 @@ def render_fea_result_image(
     results: dict,
     step_path: Optional[Union[Path, str]] = None,
     fixed_face: Optional[str] = None,
-    load_face: Optional[str] = None,
+    load_face: Optional[Union[str, list[str]]] = None,
     load_vector: Optional[tuple[float, float, float]] = None,
     run_id: Optional[str] = None,
     dpi: int = 150,
@@ -685,7 +687,8 @@ def render_fea_result_image(
             if fixed_face:
                 legend_entries.append(mpatches.Patch(color="#4A90D9", label=f"Fixed: {fixed_face}"))
             if load_face:
-                legend_entries.append(mpatches.Patch(color="#E05252", label=f"Load: {load_face}"))
+                load_label = load_face if isinstance(load_face, str) else ", ".join(dict.fromkeys(load_face))
+                legend_entries.append(mpatches.Patch(color="#E05252", label=f"Load: {load_label}"))
             if legend_entries:
                 ax_3d.legend(
                     handles=legend_entries,

@@ -141,7 +141,10 @@ class TestTicket03McpServer(unittest.TestCase):
                     mesh_size_mm=5.0,
                 )
             )
-            self.assertEqual(set(summary["tools"]), {"generate_cad_model", "run_static_fea"})
+            self.assertEqual(
+                set(summary["tools"]),
+                {"generate_cad_model", "generate_complex_cad_model", "run_static_fea"},
+            )
             self.assertGreater(summary["inline_png_bytes"], 1000)
             self.assertGreater(summary["fea_inline_png_bytes"], 1000)
             self.assertIn(summary["fea"]["results"]["verdict"], {"PASS", "FAIL"})

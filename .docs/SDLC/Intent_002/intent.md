@@ -21,7 +21,8 @@ Integrate **`earthtojake/text-to-cad`** into **Materials-MCP** as a **secondary 
 ## 3. Requirements & Integration Architecture
 
 ### 3.1 Installation & Dependency Management
-- Install and configure `earthtojake/text-to-cad` in the project `.venv` and declare it in `requirements.txt` (or document its exact install source).
+- **Python Version**: Requires **Python >= 3.11** (matching `earthtojake/text-to-cad` and `build123d >= 0.13.0`). Both the local virtual environment and `.github/workflows/ci.yml` must use Python 3.11+.
+- Install and configure `earthtojake/text-to-cad` in the Python 3.11+ virtual environment and declare it in `requirements.txt` (or document its exact install source).
 - Ensure completely headless execution (no X11/GUI dependencies).
 
 ### 3.2 Exposed MCP Tool & Server Updates (`src/server.py`)

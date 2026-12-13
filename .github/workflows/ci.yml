@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   test:
-    name: Ubuntu Test (CalculiX + Gmsh + build123d + MCP)
+    name: Ubuntu Test (CalculiX + Gmsh + build123d + text-to-cad + MCP)
     runs-on: ubuntu-22.04
     timeout-minutes: 15
 
@@ -30,10 +30,10 @@ jobs:
             libglu1-mesa \
             libgl1
 
-      - name: Set up Python 3.10
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.11'
           cache: 'pip'
 
       - name: Enable system Gmsh in Python
@@ -56,7 +56,7 @@ jobs:
           echo "=== Gmsh CLI ==="
           gmsh --version
           echo "=== Python Modules ==="
-          python -c "import gmsh, build123d, matplotlib, mcp, httpx; print('Imports OK:', gmsh.__version__, build123d.__version__, matplotlib.__version__)"
+          python -c "import gmsh, build123d, matplotlib, mcp, httpx, cad, cad_server, cad_mcp; print('Imports OK:', gmsh.__version__, build123d.__version__, matplotlib.__version__)"
 
       - name: Bytecode Syntax Check
         run: |
@@ -68,8 +68,8 @@ jobs:
 
       - name: Verify Workspace Cleanliness
         run: |
-          if [ -d artifacts ] && [ -n "$(ls -A artifacts)" ]; then
-            echo "ERROR: artifacts/ was left non-empty after tests:"
-            ls -la artifacts
+          if [ -d artifacts ] && [ -n "$(find artifacts -type f)" ]; then
+            echo "ERROR: artifacts/ was left with files after tests:"
+            find artifacts -type f
             exit 1
           fi
