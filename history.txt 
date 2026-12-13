@@ -20,7 +20,6 @@ build123d (v0.12.0) installed and bound cleanly
 
 
 
-
 20/10/26
 Building CI workflow (Github Actions) for testing current build reliability 
 
@@ -42,3 +41,51 @@ Runner: ubuntu-22.04
 System Installs (APT): calculix-ccx, gmsh, python3-gmsh, and OpenGL libraries (mirroring your machine).
 Python Setup: Sets up Python 3.10, caches pip, and installs requirements.txt.
 Execution: Runs the test suite and provides detailed CLI logs.
+
+workspace build: 
+artifacts : files created dy Calculix & Gmsh & build123
+scripts : files used to run the generation of models and mesh 
+src : file path to indicate where calculiX and gmsh should save the file to 
+
+
+
+
+24/10/26
+Added fullWorkflow_sample.py to show the complete flow of the document generation 
+went through the codebase with agent to understand future dev planning with updated INTENT.md and new MCPIntent.md
+added LICENSE file with AGPL-3.0 license 
+
+
+
+
+28/10/26
+Implemented headless STEP file visualizer:
+  src/preview/__init__.py   — package init, exports render_step_preview
+  src/preview/renderer.py   — pure-function headless renderer (build123d tessellation + matplotlib Agg)
+    Features: isometric ortho view, semantic face colouring (6 faces), face label annotations,
+    dark theme, tolerance-fallback tessellation, figure leak prevention (plt.close in finally)
+  tests/test_preview.py     — 8 unit tests: happy path, metadata override, label toggle,
+    missing STEP, empty STEP, figure leak x2, custom DPI
+  scripts/fullWorkflow_sample.py — wired in preview render after STEP export (Stage 1)
+All 15 tests pass (4 existing + 3 storage + 8 new preview) in 1.8s
+preview.png confirmed: 169KB isometric PNG generated from cantilever beam geometry
+
+28/10/26 (Multi-View CAD Preview Upgrade)
+Expanded CAD preview to full multi-view orthographic inspection:
+  src/preview/renderer.py:
+    - 6-View 2x3 Orthographic Inspection Sheet (preview.png default):
+        Top (XY), Isometric 3D, Bottom (XY), Front (XZ), Right (YZ), Back (XZ)
+    - 4-View 2x2 Quad Sheet mode (view_mode="quad")
+    - 1-View Isometric mode (view_mode="single")
+    - Standalone image exports (export_individual=True):
+        preview_iso.png, preview_top.png, preview_bottom.png, preview_front.png, preview_right.png, preview_back.png
+    - Pure single-pass tessellation (OCC geometry triangulated once, reused across all views)
+    - Perpendicular projection axis cleanup (hides collapsed 3rd axis ticks on orthographic views)
+    - Full memory safety: tracks all figure handles and releases in finally block
+  tests/test_preview.py:
+    - Expanded test suite to 11 unit tests covering 2x3 composite, 6 individual exports,
+      quad sheet, single view, metadata overrides, label toggles, failure paths, and figure leaks
+    - All 18 tests pass cleanly in 10.6s
+  scripts/fullWorkflow_sample.py:
+    - Updated execution summary to report multi-view sheet + individual view exports
+
