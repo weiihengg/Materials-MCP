@@ -41,9 +41,13 @@ async def run_smoke_workflow(
                 cad_resp = await session.call_tool(
                     "generate_cad_model",
                     arguments={
-                        "length_mm": 200.0,
-                        "width_mm": 25.0,
-                        "height_mm": 15.0,
+                        "object_name": "Smoke Test Beam",
+                        "template": "beam_rectangular",
+                        "parameters": {
+                            "length_mm": 200.0,
+                            "width_mm": 25.0,
+                            "height_mm": 15.0,
+                        },
                         "user_id": user_id,
                     },
                 )
@@ -57,14 +61,9 @@ async def run_smoke_workflow(
                     "run_static_fea",
                     arguments={
                         "run_id": run_id,
-                        "fixed_face": "FACE_MIN_X",
-                        "load_face": "FACE_MAX_X",
-                        "fx_n": 0.0,
-                        "fy_n": -500.0,
-                        "fz_n": 0.0,
-                        "e_mpa": 68900.0,
-                        "nu": 0.33,
-                        "yield_mpa": 276.0,
+                        "material": {"e_mpa": 68900.0, "nu": 0.33, "yield_mpa": 276.0},
+                        "boundary_faces": {"fixed_face": "FACE_MIN_X"},
+                        "load": {"face": "FACE_MAX_X", "magnitude_n": 500.0, "direction": "-Y"},
                         "mesh_size_mm": mesh_size_mm,
                         "user_id": user_id,
                     },
@@ -72,12 +71,18 @@ async def run_smoke_workflow(
                 fea_summary = json.loads(fea_resp.content[0].text)
                 if "results" not in fea_summary:
                     raise RuntimeError(f"run_static_fea failed: {fea_summary}")
-                print("Stage 2 complete:", json.dumps(fea_summary["results"], indent=2))
+                has_fea_image = len(fea_resp.content) > 1 and getattr(fea_resp.content[1], "mime_type", None) == "image/png"
+                fea_img_bytes = base64.b64decode(fea_resp.content[1].data) if has_fea_image else b""
+                print(
+                    f"Stage 2 complete (inline_png={len(fea_img_bytes)} bytes):",
+                    json.dumps(fea_summary["results"], indent=2),
+                )
 
                 return {
                     "tools": tool_names,
                     "cad": cad_summary,
                     "inline_png_bytes": len(img_bytes),
+                    "fea_inline_png_bytes": len(fea_img_bytes),
                     "fea": fea_summary,
                 }
 

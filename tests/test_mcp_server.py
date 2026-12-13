@@ -33,9 +33,13 @@ class TestTicket03McpServer(unittest.TestCase):
         from src.server import generate_cad_model, read_run_resource, run_static_fea
 
         cad_items = generate_cad_model(
-            length_mm=200.0,
-            width_mm=25.0,
-            height_mm=15.0,
+            object_name="Test Cantilever Beam",
+            template="beam_rectangular",
+            parameters={
+                "length_mm": 200.0,
+                "width_mm": 25.0,
+                "height_mm": 15.0,
+            },
             user_id=self.test_user,
         )
         self.assertEqual(len(cad_items), 2)
@@ -50,23 +54,23 @@ class TestTicket03McpServer(unittest.TestCase):
         raw_png = base64.b64decode(img_item.data)
         self.assertTrue(raw_png.startswith(b"\x89PNG"))
 
-        fea_json = run_static_fea(
+        fea_items = run_static_fea(
             run_id=run_id,
-            fixed_face="FACE_MIN_X",
-            load_face="FACE_MAX_X",
-            fx_n=0.0,
-            fy_n=-500.0,
-            fz_n=0.0,
-            e_mpa=68900.0,
-            nu=0.33,
-            yield_mpa=276.0,
+            material={"e_mpa": 68900.0, "nu": 0.33, "yield_mpa": 276.0},
+            boundary_faces={"fixed_face": "FACE_MIN_X"},
+            load={"face": "FACE_MAX_X", "magnitude_n": 500.0, "direction": "-Y"},
             mesh_size_mm=5.0,
             user_id=self.test_user,
         )
-        fea_payload = json.loads(fea_json)
+        self.assertEqual(len(fea_items), 2)
+        fea_text_item, fea_img_item = fea_items[0], fea_items[1]
+        fea_payload = json.loads(fea_text_item.text)
         self.assertEqual(fea_payload["status"], "SUCCESS")
         self.assertIn(fea_payload["results"]["verdict"], {"PASS", "FAIL"})
         self.assertIn(f"run://{self.test_user}/{run_id}/simulation.dat", fea_payload["resources"]["dat"])
+        self.assertIn("report.pdf", fea_payload["resources"]["report"])
+        self.assertEqual(fea_img_item.mime_type, "image/png")
+        self.assertTrue(base64.b64decode(fea_img_item.data).startswith(b"\x89PNG"))
 
         step_content = read_run_resource(user_id=self.test_user, run_id=run_id, filename="geometry.step")
         self.assertIn("ISO-10303-21", step_content)
@@ -77,7 +81,15 @@ class TestTicket03McpServer(unittest.TestCase):
     def test_02_missing_run_id_returns_structured_error(self):
         from src.server import run_static_fea
 
-        err_payload = json.loads(run_static_fea(run_id="run_does_not_exist", user_id=self.test_user))
+        err_items = run_static_fea(
+            run_id="run_does_not_exist",
+            material={"e_mpa": 68900.0, "nu": 0.33, "yield_mpa": 276.0},
+            boundary_faces={"fixed_face": "FACE_MIN_X"},
+            load={"face": "FACE_MAX_X", "magnitude_n": 500.0, "direction": "-Y"},
+            user_id=self.test_user,
+        )
+        self.assertEqual(len(err_items), 1)
+        err_payload = json.loads(err_items[0].text)
         self.assertEqual(err_payload["status"], "ERROR")
         self.assertEqual(err_payload["error_code"], "FILE_NOT_FOUND")
 
@@ -131,6 +143,7 @@ class TestTicket03McpServer(unittest.TestCase):
             )
             self.assertEqual(set(summary["tools"]), {"generate_cad_model", "run_static_fea"})
             self.assertGreater(summary["inline_png_bytes"], 1000)
+            self.assertGreater(summary["fea_inline_png_bytes"], 1000)
             self.assertIn(summary["fea"]["results"]["verdict"], {"PASS", "FAIL"})
         finally:
             server.should_exit = True
