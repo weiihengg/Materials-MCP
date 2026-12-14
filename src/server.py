@@ -18,6 +18,7 @@ import uvicorn
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ImageContent, TextContent
+from pydantic import BaseModel, ConfigDict
 from starlette.responses import JSONResponse
 
 from src.cad import generate_rectangular_beam, generate_text_to_cad_model
@@ -62,6 +63,52 @@ Materials-MCP is a 2-stage CAD-to-FEA engineering engine. Follow this protocol s
 """
 
 mcp = MCPServer("Materials-MCP", instructions=HANDSHAKE_INSTRUCTIONS)
+
+
+class CadParametersInput(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    length_mm: float | None = None
+    width_mm: float | None = None
+    height_mm: float | None = None
+
+
+class ComplexConstraintsInput(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    length_mm: float | None = None
+    width_mm: float | None = None
+    height_mm: float | None = None
+
+
+class MaterialInput(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    e_mpa: float | None = None
+    nu: float | None = None
+    yield_mpa: float | None = None
+
+
+class BoundaryFacesInput(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    fixed_face: str | list[str] | None = None
+    fixed: str | list[str] | None = None
+
+
+class LoadInput(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    face: str | None = None
+    load_face: str | None = None
+    location: str | None = None
+    magnitude: float | None = None
+    magnitude_n: float | None = None
+    direction: str | list[float] | None = None
+    fx_n: float | None = None
+    fy_n: float | None = None
+    fz_n: float | None = None
+
+
+def _coerce_mapping(val: Any) -> Any:
+    if isinstance(val, BaseModel):
+        return val.model_dump(exclude_none=True)
+    return val
 
 
 class BearerAuthMiddleware:
@@ -433,19 +480,33 @@ def _validate_complex_cad_constraints(
 def generate_cad_model(
     object_name: str = "",
     template: str = "beam_rectangular",
-    parameters: dict[str, Any] | None = None,
+    parameters: CadParametersInput | dict[str, Any] | None = None,
+    length_mm: float | None = None,
+    width_mm: float | None = None,
+    height_mm: float | None = None,
     user_id: str = "default_user",
 ) -> list[TextContent | ImageContent]:
     """
     Stage 1: Generate a parametric CAD model (model.py + geometry.step + metadata.json)
     and return an inline preview.png image for visual verification before FEA.
-    Requires object_name and complete template parameters.
+    Requires object_name and complete template parameters. Accepts either nested
+    `parameters` or flat `length_mm`/`width_mm`/`height_mm` arguments.
     """
+    raw_params = _coerce_mapping(parameters)
+    merged_params: dict[str, Any] = dict(raw_params) if isinstance(raw_params, dict) else {}
+    for key, flat_val in (
+        ("length_mm", length_mm),
+        ("width_mm", width_mm),
+        ("height_mm", height_mm),
+    ):
+        if flat_val is not None and key not in merged_params:
+            merged_params[key] = flat_val
+
     try:
         clean_name, _clean_template, parsed_params = _validate_cad_constraints(
             object_name=object_name,
             template=template,
-            parameters=parameters,
+            parameters=merged_params if merged_params else raw_params,
         )
     except _ConstraintError as exc:
         return _cad_error("MISSING_CONSTRAINTS", str(exc), missing=exc.missing)
@@ -505,7 +566,7 @@ def generate_cad_model(
 def generate_complex_cad_model(
     object_name: str = "",
     description: str = "",
-    constraints: dict[str, Any] | None = None,
+    constraints: ComplexConstraintsInput | dict[str, Any] | None = None,
     part_count: int | None = None,
     complexity_reason: str = "",
     cad_script: str | None = None,
@@ -522,7 +583,7 @@ def generate_complex_cad_model(
             _validate_complex_cad_constraints(
                 object_name=object_name,
                 description=description,
-                constraints=constraints,
+                constraints=_coerce_mapping(constraints),
                 part_count=part_count,
                 complexity_reason=complexity_reason,
             )
@@ -586,9 +647,9 @@ def generate_complex_cad_model(
 @mcp.tool()
 def run_static_fea(
     run_id: str = "",
-    material: dict[str, Any] | str | None = None,
-    boundary_faces: dict[str, Any] | list[str] | None = None,
-    load: dict[str, Any] | list[dict[str, Any]] | None = None,
+    material: MaterialInput | dict[str, Any] | str | None = None,
+    boundary_faces: BoundaryFacesInput | dict[str, Any] | list[str] | str | None = None,
+    load: LoadInput | list[LoadInput] | dict[str, Any] | list[dict[str, Any]] | None = None,
     mesh_size_mm: float = 3.0,
     user_id: str = "default_user",
 ) -> list[TextContent | ImageContent]:
@@ -602,10 +663,24 @@ def run_static_fea(
     if not isinstance(run_id, str) or not run_id.strip():
         return _cad_error("MISSING_CONSTRAINTS", "run_id is required.", missing=["run_id"])
 
+    if not _is_finite_number(mesh_size_mm) or float(mesh_size_mm) <= 0.0:
+        return _cad_error(
+            "VALIDATION_ERROR",
+            f"mesh_size_mm must be a positive finite number, got {mesh_size_mm!r}",
+        )
+
+    coerced_material = _coerce_mapping(material)
+    coerced_boundary_faces = _coerce_mapping(boundary_faces)
+    coerced_load = (
+        [_coerce_mapping(item) for item in load]
+        if isinstance(load, list)
+        else _coerce_mapping(load)
+    )
+
     try:
-        mat_props = _validate_material(material)
-        fixed_face = _validate_boundary_faces(boundary_faces)
-        loads = _validate_load(load)
+        mat_props = _validate_material(coerced_material)
+        fixed_face = _validate_boundary_faces(coerced_boundary_faces)
+        loads = _validate_load(coerced_load)
     except _ConstraintError as exc:
         return _cad_error("MISSING_CONSTRAINTS", str(exc), missing=exc.missing)
 
@@ -685,6 +760,17 @@ def run_static_fea(
         b64_png = base64.b64encode(fea_img_path.read_bytes()).decode("ascii")
         items.append(ImageContent(type="image", data=b64_png, mime_type="image/png"))
     return items
+
+
+_TOOL_REQUIRED_FIELDS = {
+    "generate_cad_model": ["object_name"],
+    "generate_complex_cad_model": ["object_name", "description", "constraints"],
+    "run_static_fea": ["run_id", "material", "boundary_faces", "load"],
+}
+for _tool_name, _req_fields in _TOOL_REQUIRED_FIELDS.items():
+    _tool_obj = mcp._tool_manager._tools.get(_tool_name)
+    if _tool_obj is not None and isinstance(_tool_obj.parameters, dict):
+        _tool_obj.parameters["required"] = list(_req_fields)
 
 
 @mcp.resource("run://{user_id}/{run_id}/{filename}")

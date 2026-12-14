@@ -5,6 +5,7 @@ to CalculiX node sets using geometric plane matching.
 """
 
 import json
+import math
 import subprocess
 import sys
 import threading
@@ -126,8 +127,8 @@ def mesh_step_file(
     """
     if not step_path.exists():
         raise FileNotFoundError(f"STEP file not found: {step_path}")
-    if mesh_size_mm <= 0:
-        raise ValueError(f"mesh_size_mm must be positive, got {mesh_size_mm}")
+    if not math.isfinite(mesh_size_mm) or mesh_size_mm <= 0:
+        raise ValueError(f"mesh_size_mm must be a positive finite number, got {mesh_size_mm}")
     if element_order not in (1, 2):
         raise ValueError(f"element_order must be 1 or 2, got {element_order}")
 
