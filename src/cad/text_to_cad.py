@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from typing import Any, Optional
@@ -166,82 +167,88 @@ def generate_text_to_cad_model(
             height_mm=height_mm,
         )
 
-    if run_dir is None:
+    created_run_dir = run_dir is None
+    if created_run_dir:
         run_dir = get_run_directory(update_latest=False, user_id=user_id, object_name=clean_name)
     else:
         run_dir = Path(run_dir)
         run_dir.mkdir(parents=True, exist_ok=True)
 
-    script_path = run_dir / "model.py"
-    log_path = run_dir / "cad_run.log"
-    step_path = run_dir / "geometry.step"
-    meta_path = run_dir / "metadata.json"
-    preview_path = run_dir / "preview.png"
+    try:
+        script_path = run_dir / "model.py"
+        log_path = run_dir / "cad_run.log"
+        step_path = run_dir / "geometry.step"
+        meta_path = run_dir / "metadata.json"
+        preview_path = run_dir / "preview.png"
 
-    script_path.write_text(script_source, encoding="utf-8")
+        script_path.write_text(script_source, encoding="utf-8")
 
-    env = os.environ.copy()
-    for gui_var in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"):
-        env.pop(gui_var, None)
-    env["MPLBACKEND"] = "Agg"
+        env = os.environ.copy()
+        for gui_var in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"):
+            env.pop(gui_var, None)
+        env["MPLBACKEND"] = "Agg"
 
-    proc = subprocess.run(
-        [sys.executable, str(script_path)],
-        cwd=str(run_dir),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-
-    log_content = (
-        f"command: {sys.executable} {script_path}\n"
-        f"cwd: {run_dir}\n"
-        f"returncode: {proc.returncode}\n"
-        f"--- STDOUT ---\n{proc.stdout}\n"
-        f"--- STDERR ---\n{proc.stderr}\n"
-    )
-    log_path.write_text(log_content, encoding="utf-8")
-
-    if proc.returncode != 0 or not step_path.exists() or step_path.stat().st_size == 0:
-        raise RuntimeError(
-            f"TEXT_TO_CAD_ERROR: model.py failed (rc={proc.returncode}): {proc.stderr.strip()}"
+        proc = subprocess.run(
+            [sys.executable, str(script_path)],
+            cwd=str(run_dir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
         )
 
-    dimensions, volume_mm3, detected_solids, semantic_faces = _inspect_step_geometry(step_path)
-    resolved_part_count = int(part_count) if part_count is not None else detected_solids
-
-    metadata: dict[str, Any] = {
-        "run_id": run_dir.name,
-        "run_dir": str(run_dir),
-        "object_name": clean_name,
-        "backend": "text-to-cad",
-        "part_count": resolved_part_count,
-        "detected_solid_count": detected_solids,
-        "complexity_reason": complexity_reason,
-        "description": description,
-        "constraints": constraints or {},
-        "dimensions": dimensions,
-        "bounding_box_mm": {
-            "x": dimensions["length_mm"],
-            "y": dimensions["width_mm"],
-            "z": dimensions["height_mm"],
-        },
-        "volume_mm3": volume_mm3,
-        "semantic_faces": semantic_faces,
-    }
-    meta_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-
-    if render_preview:
-        preview_ok = render_step_preview(
-            step_path=step_path,
-            output_path=preview_path,
-            semantic_faces=semantic_faces,
-            label_faces=True,
-            view_mode="single",
-            export_individual=False,
+        log_content = (
+            f"command: {sys.executable} {script_path}\n"
+            f"cwd: {run_dir}\n"
+            f"returncode: {proc.returncode}\n"
+            f"--- STDOUT ---\n{proc.stdout}\n"
+            f"--- STDERR ---\n{proc.stderr}\n"
         )
-        if not preview_ok or not preview_path.exists() or preview_path.stat().st_size == 0:
-            raise RuntimeError(f"TEXT_TO_CAD_PREVIEW_ERROR: Failed to render {preview_path}")
+        log_path.write_text(log_content, encoding="utf-8")
 
-    return metadata
+        if proc.returncode != 0 or not step_path.exists() or step_path.stat().st_size == 0:
+            raise RuntimeError(
+                f"TEXT_TO_CAD_ERROR: model.py failed (rc={proc.returncode}): {proc.stderr.strip()}"
+            )
+
+        dimensions, volume_mm3, detected_solids, semantic_faces = _inspect_step_geometry(step_path)
+        resolved_part_count = int(part_count) if part_count is not None else detected_solids
+
+        metadata: dict[str, Any] = {
+            "run_id": run_dir.name,
+            "run_dir": str(run_dir),
+            "object_name": clean_name,
+            "backend": "text-to-cad",
+            "part_count": resolved_part_count,
+            "detected_solid_count": detected_solids,
+            "complexity_reason": complexity_reason,
+            "description": description,
+            "constraints": constraints or {},
+            "dimensions": dimensions,
+            "bounding_box_mm": {
+                "x": dimensions["length_mm"],
+                "y": dimensions["width_mm"],
+                "z": dimensions["height_mm"],
+            },
+            "volume_mm3": volume_mm3,
+            "semantic_faces": semantic_faces,
+        }
+        meta_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+
+        if render_preview:
+            preview_ok = render_step_preview(
+                step_path=step_path,
+                output_path=preview_path,
+                semantic_faces=semantic_faces,
+                label_faces=True,
+                view_mode="single",
+                export_individual=False,
+            )
+            if not preview_ok or not preview_path.exists() or preview_path.stat().st_size == 0:
+                raise RuntimeError(f"TEXT_TO_CAD_PREVIEW_ERROR: Failed to render {preview_path}")
+
+        return metadata
+    except Exception:
+        if created_run_dir and run_dir.exists():
+            shutil.rmtree(run_dir, ignore_errors=True)
+        raise
