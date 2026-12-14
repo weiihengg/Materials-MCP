@@ -236,24 +236,24 @@ def _validate_cad_constraints(
     return object_name.strip(), clean_template, parsed_params
 
 
-def _validate_material(material: Any) -> dict[str, float]:
+def _validate_single_material(material: Any, label: str = "material") -> dict[str, float]:
     """Validate material preset name or explicit {e_mpa, nu, yield_mpa} dict."""
     if material is None:
-        raise _ConstraintError("Missing required constraint: material", ["material"])
+        raise _ConstraintError(f"Missing required constraint: {label}", [label])
 
     if isinstance(material, str):
         key = re.sub(r"[^a-z0-9]+", "_", material.strip().lower()).strip("_")
         if not key:
-            raise _ConstraintError("Missing required constraint: material", ["material"])
+            raise _ConstraintError(f"Missing required constraint: {label}", [label])
         if key not in MATERIAL_PRESETS:
             raise _ConstraintError(
                 f"Unknown material preset {material!r}; provide e_mpa, nu, and yield_mpa.",
-                ["material.e_mpa", "material.nu", "material.yield_mpa"],
+                [f"{label}.e_mpa", f"{label}.nu", f"{label}.yield_mpa"],
             )
         return dict(MATERIAL_PRESETS[key])
 
     if not isinstance(material, dict) or not material:
-        raise _ConstraintError("Missing required constraint: material", ["material"])
+        raise _ConstraintError(f"Missing required constraint: {label}", [label])
 
     missing: list[str] = []
     e_val = material.get("e_mpa")
@@ -261,11 +261,11 @@ def _validate_material(material: Any) -> dict[str, float]:
     yield_val = material.get("yield_mpa")
 
     if not _is_finite_number(e_val) or float(e_val) <= 0:
-        missing.append("material.e_mpa")
+        missing.append(f"{label}.e_mpa")
     if not _is_finite_number(nu_val) or not (0.0 < float(nu_val) < 0.5):
-        missing.append("material.nu")
+        missing.append(f"{label}.nu")
     if not _is_finite_number(yield_val) or float(yield_val) <= 0:
-        missing.append("material.yield_mpa")
+        missing.append(f"{label}.yield_mpa")
 
     if missing:
         raise _ConstraintError(
@@ -280,24 +280,54 @@ def _validate_material(material: Any) -> dict[str, float]:
     }
 
 
-def _validate_boundary_faces(boundary_faces: Any) -> str:
-    """Extract and validate a non-empty fixed Semantic Face from boundary_faces."""
+def _validate_material(
+    material: Any,
+    body_ids: list[str] | None = None,
+) -> tuple[dict[str, float], dict[str, dict[str, float]] | None]:
+    """Validate single material or per-body material mapping."""
+    if isinstance(material, dict) and material:
+        is_per_body = any(str(k).startswith("BODY_") for k in material) or (
+            body_ids is not None and any(k in body_ids for k in material)
+        )
+        if is_per_body and not any(k in material for k in ("e_mpa", "nu", "yield_mpa")):
+            per_body: dict[str, dict[str, float]] = {}
+            for body_key, body_mat in material.items():
+                per_body[str(body_key)] = _validate_single_material(
+                    body_mat, label=f"material.{body_key}"
+                )
+            if body_ids:
+                missing_bodies = [bid for bid in body_ids if bid not in per_body]
+                if missing_bodies:
+                    raise _ConstraintError(
+                        "Missing material assignments for bodies: " + ", ".join(missing_bodies),
+                        missing=[f"material.{bid}" for bid in missing_bodies],
+                    )
+            first_mat = next(iter(per_body.values()))
+            return first_mat, per_body
+
+    single = _validate_single_material(material, label="material")
+    return single, None
+
+
+def _validate_boundary_faces(boundary_faces: Any) -> str | list[str]:
+    """Extract and validate one or more non-empty fixed Semantic Faces from boundary_faces."""
+    faces: list[str] = []
     if isinstance(boundary_faces, str):
         face = boundary_faces.strip()
         if face:
-            return face
+            faces.append(face)
     elif isinstance(boundary_faces, list):
-        for item in boundary_faces:
-            if isinstance(item, str) and item.strip():
-                return item.strip()
+        faces = [item.strip() for item in boundary_faces if isinstance(item, str) and item.strip()]
     elif isinstance(boundary_faces, dict) and boundary_faces:
         raw = boundary_faces.get("fixed_face") or boundary_faces.get("fixed")
         if isinstance(raw, str) and raw.strip():
-            return raw.strip()
-        if isinstance(raw, list):
-            for item in raw:
-                if isinstance(item, str) and item.strip():
-                    return item.strip()
+            faces.append(raw.strip())
+        elif isinstance(raw, list):
+            faces = [item.strip() for item in raw if isinstance(item, str) and item.strip()]
+
+    if faces:
+        deduped = list(dict.fromkeys(faces))
+        return deduped[0] if len(deduped) == 1 else deduped
 
     raise _ConstraintError(
         "Missing required constraint: boundary_faces (fixed Semantic Face).",
@@ -684,7 +714,7 @@ def run_static_fea(
     )
 
     try:
-        mat_props = _validate_material(coerced_material)
+        mat_props, materials_by_body = _validate_material(coerced_material)
         fixed_face = _validate_boundary_faces(coerced_boundary_faces)
         loads = _validate_load(coerced_load)
     except _ConstraintError as exc:
@@ -701,6 +731,19 @@ def run_static_fea(
         return _cad_error("FILE_NOT_FOUND", f"Incomplete Run Package in {run_id}")
 
     metadata = json.loads(meta_path.read_text(encoding="utf-8"))
+    body_ids = [b["body_id"] for b in metadata.get("bodies", []) if isinstance(b, dict) and "body_id" in b]
+    if body_ids:
+        try:
+            mat_props, materials_by_body = _validate_material(coerced_material, body_ids=body_ids)
+        except _ConstraintError as exc:
+            return _cad_error("MISSING_CONSTRAINTS", str(exc), missing=exc.missing)
+
+    bbox = metadata.get("bounding_box_mm") or {}
+    bbox_diag = math.sqrt(
+        float(bbox.get("x", 0.0)) ** 2
+        + float(bbox.get("y", 0.0)) ** 2
+        + float(bbox.get("z", 0.0)) ** 2
+    )
 
     load_faces = [lf for lf, _ in loads]
     load_face_arg: str | list[str] = load_faces[0] if len(load_faces) == 1 else load_faces
@@ -719,22 +762,41 @@ def run_static_fea(
             mesh_data=mesh_data,
             material={"e_mpa": mat_props["e_mpa"], "nu": mat_props["nu"]},
             loads=loads,
+            materials_by_body=materials_by_body,
         )
         dat_path = run_ccx(inp_path=inp_path)
-        results = parse_dat_results(dat_path=dat_path, yield_mpa=mat_props["yield_mpa"])
+        elements_by_body = mesh_data.get("elements_by_body")
+        yield_by_body = None
+        if materials_by_body:
+            yield_by_body = {bid: m["yield_mpa"] for bid, m in materials_by_body.items()}
+        elif elements_by_body and len(elements_by_body) > 1:
+            yield_by_body = {bid: mat_props["yield_mpa"] for bid in elements_by_body}
+        results = parse_dat_results(
+            dat_path=dat_path,
+            yield_mpa=mat_props["yield_mpa"],
+            elements_by_body=elements_by_body,
+            yield_by_body=yield_by_body,
+            bbox_diagonal_mm=bbox_diag if bbox_diag > 0 else None,
+        )
     except ValueError as exc:
         return _cad_error("VALIDATION_ERROR", str(exc))
     except RuntimeError as exc:
         msg = str(exc)
-        code = "MESH_GENERATION_ERROR" if "MESH_GENERATION_ERROR" in msg else "SOLVER_DIVERGENCE"
+        if "RIGID_BODY_MOTION" in msg:
+            code = "RIGID_BODY_MOTION"
+        elif "MESH_GENERATION_ERROR" in msg:
+            code = "MESH_GENERATION_ERROR"
+        else:
+            code = "SOLVER_DIVERGENCE"
         return _cad_error(code, msg)
 
     fea_img_path = run_dir / "fea_result.png"
+    fixed_face_preview = fixed_face[0] if isinstance(fixed_face, list) else fixed_face
     fea_img_ok = render_fea_result_image(
         output_path=fea_img_path,
         results=results,
         step_path=step_path,
-        fixed_face=fixed_face,
+        fixed_face=fixed_face_preview,
         load_face=load_face_arg,
         load_vector=loads[0][1],
         run_id=run_id,
