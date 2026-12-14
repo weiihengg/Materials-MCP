@@ -567,3 +567,236 @@ def render_step_preview(
                 plt.close(f)
             except Exception:
                 pass
+
+
+def _tessellate_step_for_fea(
+    step_path: Path,
+    fixed_face: Optional[str],
+    load_face: Optional[Union[str, list[str]]],
+):
+    """Tessellate a STEP file, highlighting fixed_face and load_face(s) for FEA result view."""
+    import build123d as b3d
+
+    shape = b3d.import_step(str(step_path))
+    if shape is None:
+        return None
+
+    load_faces_set = {load_face} if isinstance(load_face, str) else set(load_face or [])
+
+    bb = shape.bounding_box()
+    dx, dy, dz = bb.max.X - bb.min.X, bb.max.Y - bb.min.Y, bb.max.Z - bb.min.Z
+    cx, cy, cz = (bb.min.X + bb.max.X) / 2.0, (bb.min.Y + bb.max.Y) / 2.0, (bb.min.Z + bb.max.Z) / 2.0
+    span = max(dx, dy, dz) / 2.0 * 1.15
+    xlim = (cx - span, cx + span)
+    ylim = (cy - span, cy + span)
+    zlim = (cz - span, cz + span)
+
+    poly_verts = []
+    poly_colors = []
+    label_positions: list[tuple[float, float, float, str, str]] = []
+
+    for face in shape.faces():
+        face_id = _classify_face(face, bb)
+        if face_id is not None and face_id == fixed_face:
+            color = "#4A90D9"
+        elif face_id is not None and face_id in load_faces_set:
+            color = "#E05252"
+        else:
+            color = "#8E96A8"
+
+        triangles = _tessellate_face(face)
+        if not triangles:
+            continue
+        poly_verts.append(triangles)
+        poly_colors.append(color)
+
+        if face_id is not None and (face_id == fixed_face or face_id in load_faces_set):
+            try:
+                c = face.center()
+                tag = f"FIXED ({face_id})" if face_id == fixed_face else f"LOAD ({face_id})"
+                label_positions.append((c.X, c.Y, c.Z, face_id, tag))
+            except Exception:
+                pass
+
+    if not poly_verts:
+        return None
+    return poly_verts, poly_colors, label_positions, xlim, ylim, zlim
+
+
+def render_fea_result_image(
+    output_path: Union[Path, str],
+    results: dict,
+    step_path: Optional[Union[Path, str]] = None,
+    fixed_face: Optional[str] = None,
+    load_face: Optional[Union[str, list[str]]] = None,
+    load_vector: Optional[tuple[float, float, float]] = None,
+    run_id: Optional[str] = None,
+    dpi: int = 150,
+) -> bool:
+    """
+    Render a headless offscreen FEA result summary PNG using matplotlib's Agg backend.
+
+    Never raises; returns True if output_path was written, False otherwise.
+    Always closes figure handles in a finally block.
+    """
+    if not isinstance(results, dict) or not results:
+        log.warning("render_fea_result_image: invalid or empty results dict")
+        return False
+
+    output_path = Path(output_path)
+    open_figures: list[plt.Figure] = []
+
+    try:
+        tess_data = None
+        if step_path is not None:
+            sp = Path(step_path)
+            if sp.exists() and sp.stat().st_size > 0:
+                try:
+                    tess_data = _tessellate_step_for_fea(sp, fixed_face=fixed_face, load_face=load_face)
+                except Exception as exc:
+                    log.debug("render_fea_result_image: STEP tessellation skipped: %s", exc)
+
+        fig = plt.figure(figsize=(12, 6), facecolor="#141424")
+        open_figures.append(fig)
+
+        title_suffix = f"  ·  {run_id}" if run_id else ""
+        fig.suptitle(
+            f"Static FEA Verification Summary{title_suffix}",
+            color="#F8FAFC",
+            fontsize=12.0,
+            fontweight="bold",
+            y=0.96,
+        )
+
+        # Left panel: 3D geometry + BC highlights (if available)
+        if tess_data is not None:
+            poly_verts, poly_colors, label_positions, xlim, ylim, zlim = tess_data
+            ax_3d = fig.add_subplot(1, 2, 1, projection="3d", facecolor="#141424")
+            _style_and_populate_axis(
+                ax=ax_3d,
+                view_spec=("Boundary Conditions & Geometry", 28.0, 45.0, None, True),
+                poly_verts=poly_verts,
+                poly_colors=poly_colors,
+                label_positions=label_positions,
+                xlim=xlim,
+                ylim=ylim,
+                zlim=zlim,
+                force_labels=True,
+            )
+            legend_entries = []
+            if fixed_face:
+                legend_entries.append(mpatches.Patch(color="#4A90D9", label=f"Fixed: {fixed_face}"))
+            if load_face:
+                load_label = load_face if isinstance(load_face, str) else ", ".join(dict.fromkeys(load_face))
+                legend_entries.append(mpatches.Patch(color="#E05252", label=f"Load: {load_label}"))
+            if legend_entries:
+                ax_3d.legend(
+                    handles=legend_entries,
+                    loc="upper left",
+                    fontsize=7.5,
+                    framealpha=0.6,
+                    facecolor="#141424",
+                    edgecolor="#333355",
+                    labelcolor="white",
+                )
+            ax_summary = fig.add_subplot(1, 2, 2, facecolor="#1A1A2E")
+        else:
+            ax_summary = fig.add_subplot(1, 1, 1, facecolor="#1A1A2E")
+
+        # Right panel: Verdict, Stress vs Yield bar, and key numerical metrics
+        ax_summary.set_xlim(0.0, 1.0)
+        ax_summary.set_ylim(0.0, 1.0)
+        ax_summary.axis("off")
+
+        verdict = str(results.get("verdict", "UNKNOWN")).upper()
+        verdict_color = "#22C55E" if verdict == "PASS" else "#EF4444"
+        max_vm = float(results.get("max_von_mises_mpa", 0.0))
+        yield_mpa = float(results.get("yield_mpa", 1.0))
+        max_disp = float(results.get("max_displacement_mm", 0.0))
+        sf = float(results.get("safety_factor", 0.0))
+        req_sf = float(results.get("required_safety_factor", 2.0))
+
+        # Verdict badge
+        ax_summary.text(
+            0.5,
+            0.88,
+            f"VERDICT: {verdict}",
+            ha="center",
+            va="center",
+            fontsize=15,
+            fontweight="bold",
+            color="white",
+            bbox=dict(boxstyle="round,pad=0.45", facecolor=verdict_color, edgecolor="none", alpha=0.95),
+        )
+
+        # Stress utilization bar
+        util_ratio = min(max_vm / yield_mpa, 1.0) if yield_mpa > 0 else 0.0
+        bar_color = "#22C55E" if sf >= req_sf else ("#F59E0B" if sf >= 1.0 else "#EF4444")
+        ax_summary.text(0.08, 0.72, "Von Mises Stress vs Yield Strength", color="#CBD5E1", fontsize=9.5, fontweight="bold")
+        ax_summary.add_patch(
+            mpatches.FancyBboxPatch(
+                (0.08, 0.63), 0.84, 0.055,
+                boxstyle="round,pad=0.005",
+                facecolor="#2A2A44",
+                edgecolor="#475569",
+                linewidth=0.8,
+            )
+        )
+        if util_ratio > 0:
+            ax_summary.add_patch(
+                mpatches.FancyBboxPatch(
+                    (0.08, 0.63), max(0.02, 0.84 * util_ratio), 0.055,
+                    boxstyle="round,pad=0.005",
+                    facecolor=bar_color,
+                    edgecolor="none",
+                )
+            )
+        ax_summary.text(
+            0.5,
+            0.58,
+            f"{max_vm:.2f} MPa / {yield_mpa:.1f} MPa ({(max_vm / yield_mpa * 100.0) if yield_mpa > 0 else 0.0:.1f}% of yield)",
+            ha="center",
+            color="#94A3B8",
+            fontsize=8.5,
+        )
+
+        # Metrics block
+        metrics_lines = [
+            f"Peak Von Mises Stress : {max_vm:.2f} MPa",
+            f"Material Yield Limit   : {yield_mpa:.1f} MPa",
+            f"Peak Displacement      : {max_disp:.4f} mm",
+            f"Safety Factor          : {sf:.2f}  (Required >= {req_sf:.1f})",
+        ]
+        if load_vector is not None:
+            metrics_lines.append(
+                f"Applied Load Vector    : ({load_vector[0]:.1f}, {load_vector[1]:.1f}, {load_vector[2]:.1f}) N"
+            )
+
+        ax_summary.text(
+            0.08,
+            0.46,
+            "\n".join(metrics_lines),
+            va="top",
+            ha="left",
+            family="monospace",
+            fontsize=9.0,
+            color="#E2E8F0",
+            linespacing=1.65,
+            bbox=dict(boxstyle="round,pad=0.5", facecolor="#1E2238", edgecolor="#334155", linewidth=0.8),
+        )
+
+        fig.subplots_adjust(left=0.04, right=0.96, top=0.88, bottom=0.06, wspace=0.14)
+        fig.savefig(str(output_path), dpi=dpi, facecolor=fig.get_facecolor())
+        log.info("render_fea_result_image: written to %s", output_path)
+        return True
+
+    except Exception as exc:
+        log.warning("render_fea_result_image: unexpected error: %s", exc, exc_info=True)
+        return False
+
+    finally:
+        for f in open_figures:
+            try:
+                plt.close(f)
+            except Exception:
+                pass

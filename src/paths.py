@@ -6,6 +6,7 @@ reproducible file storage for build123d, Gmsh, and CalculiX.
 
 from datetime import datetime
 from pathlib import Path
+import re
 from typing import Optional
 
 # Anchored to the Materials-MCP project root directory
@@ -20,6 +21,31 @@ def _validate_segment(value: str, label: str) -> str:
     if not value or "/" in value or "\\" in value or value in {".", ".."} or ".." in value:
         raise ValueError(f"Invalid {label}: {value!r}")
     return value
+
+
+def _sanitize_object_slug(object_name: str) -> str:
+    """Sanitize an object name into a lowercase alphanumeric + underscore slug."""
+    if not isinstance(object_name, str):
+        raise ValueError(f"Invalid object_name: {object_name!r}")
+    _validate_segment(object_name, "object_name")
+    slug = re.sub(r"[^a-z0-9]+", "_", object_name.lower()).strip("_")
+    if not slug:
+        raise ValueError(f"Invalid object_name: {object_name!r}")
+    return slug
+
+
+def _next_semantic_run_id(base_dir: Path, slug: str) -> str:
+    """Generate the next YYYYMMDD_NNN_<slug> run ID in base_dir."""
+    today = datetime.now().strftime("%Y%m%d")
+    pattern = re.compile(rf"^{today}_(\d+)_.+$")
+    max_counter = 0
+    for entry in base_dir.iterdir():
+        if not entry.is_dir():
+            continue
+        match = pattern.match(entry.name)
+        if match:
+            max_counter = max(max_counter, int(match.group(1)))
+    return f"{today}_{max_counter + 1:03d}_{slug}"
 
 
 def get_artifacts_dir() -> Path:
@@ -43,17 +69,21 @@ def get_run_directory(
     run_id: Optional[str] = None,
     update_latest: bool = True,
     user_id: Optional[str] = None,
+    object_name: Optional[str] = None,
 ) -> Path:
     """
     Creates and returns an isolated directory for a simulation run.
 
     Args:
         run_id: Custom name for the run folder (e.g. 'run_001', 'latest').
-                If None, defaults to timestamped 'run_YYYYMMDD_HHMMSS'.
+                If None and object_name is provided, uses 'YYYYMMDD_NNN_<slug>'.
+                Otherwise defaults to timestamped 'run_YYYYMMDD_HHMMSS_%f'.
         update_latest: If True and run_id != 'latest', updates the 'latest'
                        symlink to point to this new run directory.
         user_id: Optional user identifier for multi-tenant isolation under
                  artifacts/users/{user_id}/runs/.
+        object_name: Optional human-readable object name used to generate a
+                     semantic Run Package directory (YYYYMMDD_NNN_<object_slug>).
 
     Returns:
         Path object pointing to the created run directory.
@@ -61,7 +91,11 @@ def get_run_directory(
     base_dir = _runs_base_dir(user_id=user_id)
 
     if run_id is None:
-        run_id = f"run_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
+        if object_name is not None:
+            slug = _sanitize_object_slug(object_name)
+            run_id = _next_semantic_run_id(base_dir, slug)
+        else:
+            run_id = f"run_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
     else:
         run_id = _validate_segment(run_id, "run_id")
 

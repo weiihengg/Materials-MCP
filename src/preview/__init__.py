@@ -7,9 +7,10 @@ display server required.
 
 Public API:
     render_step_preview(step_path, output_path, ...) -> bool
+    render_fea_result_image(output_path, results, ...) -> bool
     SUPPORTED_VIEW_MODES -> tuple[str, ...]
 """
 
-from .renderer import render_step_preview, SUPPORTED_VIEW_MODES
+from .renderer import render_fea_result_image, render_step_preview, SUPPORTED_VIEW_MODES
 
-__all__ = ["render_step_preview", "SUPPORTED_VIEW_MODES"]
+__all__ = ["render_step_preview", "render_fea_result_image", "SUPPORTED_VIEW_MODES"]

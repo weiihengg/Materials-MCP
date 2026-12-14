@@ -89,3 +89,51 @@ Expanded CAD preview to full multi-view orthographic inspection:
   scripts/fullWorkflow_sample.py:
     - Updated execution summary to report multi-view sheet + individual view exports
 
+08/12/26 (Architecture Docs, Prototype FEA Pipeline, Hostable MCP Server & CI Hardening)
+Updated project architecture and built the prototype hostable MCP server via TDD tickets:
+  Docs & Domain Model:
+    - GLOSSARY.md — canonical domain vocabulary
+    - .docs/PROGRESS.md, .docs/spec/architecture.md, .docs/adr/0001..0003, .docs/tickets/01..04
+    - Synced INTENT.md, MCP_INTENT.md, and AGENTS.md (port 8327, inline ImageContent, static-first)
+  Core Pipeline & Hostable MCP Server:
+    - src/paths.py — user_id Run Package isolation and resolve_run_directory path-traversal guard
+    - src/cad/generator.py — rectangular beam model.py writer/runner -> geometry.step + metadata.json
+    - src/meshing/mesher.py — Gmsh C3D10/C3D4 mesher with semantic face matching and worker-thread subprocess isolation
+    - src/deck/builder.py — CalculiX .inp deck generator (*BOUNDARY, distributed *CLOAD)
+    - src/solver/ccx.py — synchronous ccx CLI runner with CCX_TIMEOUT_SEC
+    - src/results/parser.py — .dat parser for max displacement, Von Mises stress, Safety Factor, Verdict
+    - src/server.py — Streamable HTTP MCPServer on port 8327 (MCP_PORT, optional MCP_AUTH_TOKEN),
+      exposing generate_cad_model (inline ImageContent), run_static_fea, and run:// MCP Resources
+    - scripts/mcp_client.py — reference Streamable HTTP smoke client
+    - README.md — setup, server hosting, AI agent config, client usage, and test instructions
+  Verification & CI/CD:
+    - tests/test_fea_pipeline.py (5 tests) + tests/test_mcp_server.py (4 tests): 27/27 tests pass
+    - requirements.txt — added mcp, matplotlib, httpx
+    - .github/workflows/ci.yml — all-branch push triggers, concurrency, pip check, compileall,
+      fail-fast binary/import checks, and artifacts/ cleanliness gate (PR #2 CI run 47982835631 green)
+
+14/12/26 (SDLC Intent 001 & 002: Semantic Run Naming, Constraint Gate, Inline FEA Image & text-to-cad)
+Implemented Intent 001 (Tickets 01-05) and Intent 002 (Tickets 06-11) via TDD and opened PR #3:
+  SDLC Docs & Planning:
+    - .docs/SDLC/Intent_001/ (intent.md, spec.md, tickets/01..05)
+    - .docs/SDLC/Intent_002/ (intent.md, spec.md, tickets/06..11)
+  Intent 001 — Semantic Run Naming, Constraint Gate & Inline FEA Image:
+    - src/paths.py — YYYYMMDD_NNN_<object_slug> Run Package naming with per-user daily counter & slug sanitization
+    - src/server.py — HANDSHAKE_INSTRUCTIONS for upfront client grilling, Two-Layer Constraint Gate
+      (generate_cad_model & run_static_fea), and inline ImageContent hand-off from run_static_fea
+    - src/preview/renderer.py — headless matplotlib Agg render_fea_result_image (fea_result.png)
+  Intent 002 — earthtojake/text-to-cad Secondary CAD Path, Chair Benchmark & Python 3.11 CI:
+    - requirements.txt — added cad[build123d] (earthtojake/text-to-cad) requiring Python >= 3.11
+    - src/cad/text_to_cad.py — headless text-to-cad runner behind the Run Package seam
+    - src/server.py — exposed generate_complex_cad_model (> 10 parts / multi-joint) with complexity routing
+    - src/meshing/mesher.py & src/deck/builder.py — C3D10 element_order=2 and multi-load *CLOAD support
+    - .github/workflows/ci.yml — upgraded CI to Python 3.11, added cad/cad_server/cad_mcp import checks
+  Verification & PR #3:
+    - Added 10 new TDD test suites (tests/test_run_naming.py, test_handshake_instructions.py,
+      test_constraint_gate.py, test_fea_result_image.py, test_intent_001_e2e.py,
+      test_text_to_cad_install.py, test_text_to_cad_seam.py, test_complex_cad_tool.py,
+      test_aluminum_chair_meshing.py, test_aluminum_chair_fea_dual_load.py)
+    - .venv311/bin/python -m unittest discover tests -v: 61/61 tests pass (69.7s)
+    - PR #3 (feat/intent-001-002-sdlc -> main): push & pull_request CI checks green
+
+
