@@ -17,25 +17,53 @@ def _write_nset(f, name: str, node_ids: list[int]) -> None:
             f.write(", ")
 
 
+def _write_elset(f, name: str, elem_ids: list[int]) -> None:
+    f.write(f"*ELSET, ELSET={name}\n")
+    for i, eid in enumerate(elem_ids):
+        f.write(f"{eid}")
+        if (i + 1) % 10 == 0 or i == len(elem_ids) - 1:
+            f.write("\n")
+        else:
+            f.write(", ")
+
+
 def write_calculix_deck(
     inp_path: Path,
     mesh_data: dict[str, Any],
-    material: dict[str, float],
+    material: dict[str, float] | None = None,
     load_vector: tuple[float, float, float] | None = None,
     loads: list[tuple[str, tuple[float, float, float]]] | None = None,
+    materials_by_body: dict[str, dict[str, float]] | None = None,
 ) -> Path:
     """Write a CalculiX static analysis .inp deck and return its path."""
     nodes: dict[int, tuple[float, float, float]] = mesh_data["nodes"]
     elements: dict[int, list[int]] = mesh_data["elements"]
+    elements_by_body: dict[str, list[int]] = mesh_data.get("elements_by_body", {})
     ccx_etype: str = mesh_data["element_type"]
     fixed_nodes: list[int] = mesh_data["fixed_nodes"]
     loaded_nodes: list[int] = mesh_data["loaded_nodes"]
     loaded_nodes_by_face: dict[str, list[int]] = mesh_data.get("loaded_nodes_by_face", {})
 
-    e_mpa = float(material["e_mpa"])
-    nu = float(material["nu"])
-    if e_mpa <= 0 or not (0.0 < nu < 0.5):
-        raise ValueError(f"Invalid elastic constants: E={e_mpa}, nu={nu}")
+    use_per_body = bool(materials_by_body and elements_by_body)
+    resolved_body_mats: dict[str, tuple[float, float]] = {}
+    if use_per_body:
+        assert materials_by_body is not None
+        for body_id in sorted(elements_by_body):
+            bmat = materials_by_body.get(body_id) or material
+            if bmat is None:
+                raise ValueError(f"Missing material definition for body {body_id}")
+            be = float(bmat["e_mpa"])
+            bnu = float(bmat["nu"])
+            if be <= 0 or not (0.0 < bnu < 0.5):
+                raise ValueError(f"Invalid elastic constants for {body_id}: E={be}, nu={bnu}")
+            resolved_body_mats[body_id] = (be, bnu)
+    else:
+        if material is None:
+            raise ValueError("material must be provided when materials_by_body is not used")
+        e_mpa = float(material["e_mpa"])
+        nu = float(material["nu"])
+        if e_mpa <= 0 or not (0.0 < nu < 0.5):
+            raise ValueError(f"Invalid elastic constants: E={e_mpa}, nu={nu}")
 
     # Accumulate nodal loads: {(nid, dof): force}
     cload_map: dict[tuple[int, int], float] = {}
@@ -81,19 +109,34 @@ def write_calculix_deck(
             x, y, z = nodes[nid]
             f.write(f"{nid}, {x:.6f}, {y:.6f}, {z:.6f}\n")
 
-        f.write(f"*ELEMENT, TYPE={ccx_etype}, ELSET=Eall\n")
-        for eid in sorted(elements):
-            conn_str = ", ".join(str(n) for n in elements[eid])
-            f.write(f"{eid}, {conn_str}\n")
+        if use_per_body:
+            for body_id in sorted(elements_by_body):
+                f.write(f"*ELEMENT, TYPE={ccx_etype}, ELSET=ELSET_{body_id}\n")
+                for eid in sorted(elements_by_body[body_id]):
+                    conn_str = ", ".join(str(n) for n in elements[eid])
+                    f.write(f"{eid}, {conn_str}\n")
+            _write_elset(f, "Eall", sorted(elements))
+        else:
+            f.write(f"*ELEMENT, TYPE={ccx_etype}, ELSET=Eall\n")
+            for eid in sorted(elements):
+                conn_str = ", ".join(str(n) for n in elements[eid])
+                f.write(f"{eid}, {conn_str}\n")
 
         _write_nset(f, "FIXED_FACE", fixed_nodes)
         for nset_name, nset_nodes in nsets_to_write:
             _write_nset(f, nset_name, nset_nodes)
 
-        f.write("*MATERIAL, NAME=MAT_USER\n")
-        f.write("*ELASTIC\n")
-        f.write(f"{e_mpa:.1f}, {nu:.4f}\n")
-        f.write("*SOLID SECTION, ELSET=Eall, MATERIAL=MAT_USER\n\n")
+        if use_per_body:
+            for body_id, (be, bnu) in resolved_body_mats.items():
+                f.write(f"*MATERIAL, NAME=MAT_{body_id}\n")
+                f.write("*ELASTIC\n")
+                f.write(f"{be:.1f}, {bnu:.4f}\n")
+                f.write(f"*SOLID SECTION, ELSET=ELSET_{body_id}, MATERIAL=MAT_{body_id}\n\n")
+        else:
+            f.write("*MATERIAL, NAME=MAT_USER\n")
+            f.write("*ELASTIC\n")
+            f.write(f"{e_mpa:.1f}, {nu:.4f}\n")
+            f.write("*SOLID SECTION, ELSET=Eall, MATERIAL=MAT_USER\n\n")
 
         f.write("*BOUNDARY\n")
         f.write("FIXED_FACE, 1, 3, 0.0\n")
