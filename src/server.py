@@ -54,11 +54,13 @@ Materials-MCP is a 2-stage CAD-to-FEA engineering engine. Follow this protocol s
 2. Stage 1 CAD Complexity Routing (Constraint Gate Applies to Both):
    - Use generate_cad_model for simple parametric parts matching a built-in template (<= 10 parts/components).
    - Use generate_complex_cad_model (backed by text-to-cad) when > 10 parts/components or multi-joint / non-Template geometry is requested.
+   - Multi-body assemblies support joining_mode="conformal" (default, preserves distinct solids for multi-material FEA) or joining_mode="fuse" (boolean union into 1 welded solid).
    - Both tools enforce the upfront Constraint Gate; never call either until object_name, description/template, and exact numeric dimensions (mm) are confirmed.
 
 3. Visual Verification Gate (Stage 1 -> Stage 2):
    - Stage 1: Call generate_cad_model or generate_complex_cad_model only after all parameters above are confirmed.
-   - Present the generated preview.png to the user and obtain explicit visual confirmation of the geometry and semantic face labels before calling Stage 2 (run_static_fea).
+   - Present the generated preview.png to the user and obtain explicit visual confirmation of the geometry, detected bodies (BODY_1..BODY_N), and semantic face labels (global FACE_* or body-scoped BODY_X:FACE_*) before calling Stage 2 (run_static_fea).
+   - For multi-body assemblies, run_static_fea accepts per-body material mappings (e.g. {"BODY_1": "structural_steel", "BODY_2": "aluminum_6061_t6"}) and body-scoped boundary_faces (e.g. ["BODY_1:FACE_MIN_Z", "BODY_2:FACE_MIN_Z"]).
    - Never run Stage 2 FEA without user confirmation of preview.png.
 """
 
@@ -570,6 +572,7 @@ def generate_complex_cad_model(
     part_count: int | None = None,
     complexity_reason: str = "",
     cad_script: str | None = None,
+    joining_mode: str = "conformal",
     user_id: str = "default_user",
 ) -> list[TextContent | ImageContent]:
     """
@@ -599,6 +602,7 @@ def generate_complex_cad_model(
             constraints=parsed_constraints,
             part_count=valid_count,
             complexity_reason=clean_reason,
+            joining_mode=joining_mode,
             user_id=user_id,
             render_preview=True,
         )
@@ -616,8 +620,10 @@ def generate_complex_cad_model(
         "user_id": user_id,
         "status": "SUCCESS",
         "backend": metadata["backend"],
+        "joining_mode": metadata["joining_mode"],
         "part_count": metadata["part_count"],
         "detected_solid_count": metadata["detected_solid_count"],
+        "bodies": metadata["bodies"],
         "complexity_reason": metadata["complexity_reason"],
         "geometry_summary": {
             "bounding_box_mm": metadata["bounding_box_mm"],

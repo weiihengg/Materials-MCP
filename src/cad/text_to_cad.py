@@ -66,7 +66,11 @@ def _extract_dimensions(constraints: Optional[dict[str, Any]]) -> tuple[float, f
     return length_mm, width_mm, height_mm
 
 
-def _semantic_faces_from_bbox(bb: Any) -> list[dict[str, Any]]:
+def _semantic_faces_from_bbox(
+    bb: Any,
+    prefix: str = "",
+    body_id: str | None = None,
+) -> list[dict[str, Any]]:
     """Build the 6 canonical semantic face descriptors from a build123d BoundBox."""
     xmin, xmax = float(bb.min.X), float(bb.max.X)
     ymin, ymax = float(bb.min.Y), float(bb.max.Y)
@@ -88,20 +92,39 @@ def _semantic_faces_from_bbox(bb: Any) -> list[dict[str, Any]]:
         ("FACE_MAX_Z", [0.0, 0.0, 1.0], [cx, cy, zmax], dx * dy, f"Max-Z face (Z = {zmax:g} mm)"),
     ]
 
-    return [
-        {
-            "face_id": face_id,
+    faces: list[dict[str, Any]] = []
+    for face_id, normal, center, area, desc in face_specs:
+        entry: dict[str, Any] = {
+            "face_id": f"{prefix}{face_id}",
             "normal": normal,
             "center_mm": center,
             "area_mm2": float(area),
-            "description": desc,
+            "description": f"{body_id} {desc}" if body_id else desc,
         }
-        for face_id, normal, center, area, desc in face_specs
-    ]
+        if body_id is not None:
+            entry["body_id"] = body_id
+        faces.append(entry)
+    return faces
 
 
-def _inspect_step_geometry(step_path: Path) -> tuple[dict[str, float], float, int, list[dict[str, Any]]]:
-    """Validate exported STEP file and extract dimensions, volume, solid count, and faces."""
+def _fuse_step_solids(step_path: Path) -> None:
+    """Boolean-union all solids in a STEP file into a single watertight solid."""
+    import build123d as b3d
+
+    shape = b3d.import_step(str(step_path))
+    if shape is None:
+        raise RuntimeError(f"TEXT_TO_CAD_ERROR: build123d.import_step returned None for {step_path}")
+    solids = list(shape.solids())
+    if len(solids) <= 1:
+        return
+    fused = solids[0].fuse(*solids[1:])
+    b3d.export_step(fused, str(step_path))
+
+
+def _inspect_step_geometry(
+    step_path: Path,
+) -> tuple[dict[str, float], float, int, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Validate exported STEP file and extract dimensions, volume, bodies, and faces."""
     import build123d as b3d
 
     shape = b3d.import_step(str(step_path))
@@ -129,7 +152,32 @@ def _inspect_step_geometry(step_path: Path) -> tuple[dict[str, float], float, in
         "height_mm": dz,
     }
     semantic_faces = _semantic_faces_from_bbox(bb)
-    return dimensions, volume, len(solids), semantic_faces
+    bodies: list[dict[str, Any]] = []
+    for idx, solid in enumerate(solids, start=1):
+        body_id = f"BODY_{idx}"
+        sbb = solid.bounding_box()
+        bodies.append(
+            {
+                "body_id": body_id,
+                "volume_mm3": float(solid.volume),
+                "bounding_box_mm": {
+                    "x_min": float(sbb.min.X),
+                    "x_max": float(sbb.max.X),
+                    "y_min": float(sbb.min.Y),
+                    "y_max": float(sbb.max.Y),
+                    "z_min": float(sbb.min.Z),
+                    "z_max": float(sbb.max.Z),
+                },
+                "center_mm": [
+                    (float(sbb.min.X) + float(sbb.max.X)) / 2.0,
+                    (float(sbb.min.Y) + float(sbb.max.Y)) / 2.0,
+                    (float(sbb.min.Z) + float(sbb.max.Z)) / 2.0,
+                ],
+            }
+        )
+        semantic_faces.extend(_semantic_faces_from_bbox(sbb, prefix=f"{body_id}:", body_id=body_id))
+
+    return dimensions, volume, len(solids), semantic_faces, bodies
 
 
 def generate_text_to_cad_model(
@@ -139,6 +187,7 @@ def generate_text_to_cad_model(
     constraints: Optional[dict[str, Any]] = None,
     part_count: Optional[int] = None,
     complexity_reason: Optional[str] = None,
+    joining_mode: str = "conformal",
     user_id: Optional[str] = None,
     run_dir: Optional[Path] = None,
     render_preview: bool = True,
@@ -151,6 +200,11 @@ def generate_text_to_cad_model(
     """
     if not isinstance(object_name, str) or not object_name.strip():
         raise ValueError("object_name must be a non-empty string")
+    clean_joining_mode = joining_mode.strip().lower() if isinstance(joining_mode, str) else ""
+    if clean_joining_mode not in {"conformal", "fuse"}:
+        raise ValueError(
+            f"Unsupported joining_mode {joining_mode!r}; expected 'conformal' or 'fuse'."
+        )
     clean_name = object_name.strip()
     object_slug = _sanitize_object_slug(clean_name)
 
@@ -211,7 +265,12 @@ def generate_text_to_cad_model(
                 f"TEXT_TO_CAD_ERROR: model.py failed (rc={proc.returncode}): {proc.stderr.strip()}"
             )
 
-        dimensions, volume_mm3, detected_solids, semantic_faces = _inspect_step_geometry(step_path)
+        if clean_joining_mode == "fuse":
+            _fuse_step_solids(step_path)
+
+        dimensions, volume_mm3, detected_solids, semantic_faces, bodies = _inspect_step_geometry(
+            step_path
+        )
         resolved_part_count = int(part_count) if part_count is not None else detected_solids
 
         metadata: dict[str, Any] = {
@@ -219,8 +278,10 @@ def generate_text_to_cad_model(
             "run_dir": str(run_dir),
             "object_name": clean_name,
             "backend": "text-to-cad",
+            "joining_mode": clean_joining_mode,
             "part_count": resolved_part_count,
             "detected_solid_count": detected_solids,
+            "bodies": bodies,
             "complexity_reason": complexity_reason,
             "description": description,
             "constraints": constraints or {},
