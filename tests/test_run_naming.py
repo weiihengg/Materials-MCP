@@ -3,7 +3,6 @@ Unit tests for semantic Run Package naming (YYYYMMDD_NNN_<object_slug>).
 """
 
 from datetime import datetime
-import re
 import shutil
 import unittest
 

@@ -4,7 +4,6 @@ Automated unit tests for workspace artifact directory resolution and file saving
 
 import shutil
 import unittest
-from pathlib import Path
 
 from src.paths import PROJECT_ROOT, ARTIFACTS_DIR, get_artifacts_dir, get_run_directory
 import build123d as b3d

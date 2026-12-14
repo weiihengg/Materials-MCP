@@ -7,7 +7,6 @@ with semantic Run Package naming (YYYYMMDD_NNN_<object_slug>).
 
 from datetime import datetime
 import json
-import re
 import shutil
 import sys
 import unittest

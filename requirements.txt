@@ -2,4 +2,4 @@ build123d
 mcp
 matplotlib
 httpx
-cad[build123d] @ git+https://github.com/earthtojake/text-to-cad.git#subdirectory=packages/cad
+cad[build123d] @ git+https://github.com/earthtojake/text-to-cad.git@644b13f8a41a7acc72084fa234176a861577904b#subdirectory=packages/cad

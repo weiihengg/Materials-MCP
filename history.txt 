@@ -112,6 +112,15 @@ Updated project architecture and built the prototype hostable MCP server via TDD
     - .github/workflows/ci.yml — all-branch push triggers, concurrency, pip check, compileall,
       fail-fast binary/import checks, and artifacts/ cleanliness gate (PR #2 CI run 47982835631 green)
 
+14/12/26 (Minimal CI Hardening & Dependency Pinning)
+Applied 3 targeted CI/reliability improvements without adding unnecessary gate bloat:
+  - requirements.txt — pinned `cad[build123d]` git dependency to commit SHA 644b13f8a41a7acc72084fa234176a861577904b
+  - .github/workflows/ci.yml:
+    - Scoped `push` trigger to `[ master, main ]` (eliminating duplicate push + pull_request CI runs on PR branches)
+    - Added minimal `permissions: contents: read`
+    - Added lightweight `ruff check --select E4,E7,E9,F src tests scripts` lint step before compileall
+  - scripts/ & tests/ — cleaned up 18 E4/E7/E9/F lint findings (unused imports, unused locals, empty f-strings)
+
 14/12/26 (SDLC Intent 001 & 002: Semantic Run Naming, Constraint Gate, Inline FEA Image & text-to-cad)
 Implemented Intent 001 (Tickets 01-05) and Intent 002 (Tickets 06-11) via TDD and opened PR #3:
   SDLC Docs & Planning:

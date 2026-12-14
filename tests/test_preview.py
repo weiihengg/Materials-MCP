@@ -15,8 +15,6 @@ Tests cover:
   11. Disabling individual view export (export_individual=False).
 """
 
-import os
-import struct
 import tempfile
 import unittest
 from pathlib import Path
