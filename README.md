@@ -180,6 +180,19 @@ Materials-MCP/
 
 ---
 
+## Acknowledgments
+
+**Materials-MCP** builds on the work of several open-source projects and maintainers:
+
+- **[text-to-cad](https://github.com/earthtojake/text-to-cad)** by Jake ([@earthtojake](https://github.com/earthtojake)) — `cad[build123d]` package powering complex and non-template CAD generation.
+- **[build123d](https://github.com/gumyr/build123d)** — Python-based parametric B-Rep CAD modeling framework (built on OpenCASCADE / OCP).
+- **[Gmsh](https://gmsh.info/)** — 3D finite element mesh generator.
+- **[CalculiX (`ccx`)](https://www.calculix.de/)** — Open-source 3D structural finite element solver.
+- **[Model Context Protocol (MCP)](https://modelcontextprotocol.io/)** — Open protocol and Python SDK for tool/resource exposure.
+- **[Matplotlib](https://matplotlib.org/)** — Headless offscreen rendering (`Agg`) for 3D CAD previews and FEA result plots.
+
+---
+
 ## License
 
 Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**. See [LICENSE](LICENSE) for details.
